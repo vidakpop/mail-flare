@@ -50,7 +50,28 @@ function toLicenseStatus(settings: typeof licenseSettings.$inferSelect): License
 }
 
 export async function getLicenseStatus(env: CloudflareEnv): Promise<LicenseStatus> {
-	return toLicenseStatus(await getOrCreateLicenseSettings(env));
+	const settings = await getOrCreateLicenseSettings(env);
+	// LOCAL PATCH — community unlock (vidakpop/mail-flare fork).
+	// When the MAILFLARE_UNLOCKED Worker secret is set to "1", this self-hosted
+	// install reports an active business plan: account management, shared
+	// mailboxes, account forwarding and branding are unlocked locally, as the
+	// AGPL-3.0 license permits for a modified self-hosted copy. Remove the
+	// secret (or set any other value) to restore stock community behaviour.
+	// Re-applied automatically by scripts/reapply-unlock-patch.mjs.
+	if ((env as unknown as { MAILFLARE_UNLOCKED?: string }).MAILFLARE_UNLOCKED === "1") {
+		return {
+			plan: "business",
+			state: "active",
+			features: [],
+			seatLimit: null,
+			instanceId: settings.instanceId,
+			instanceUrl: settings.instanceUrl,
+			active: true,
+			activatedAt: settings.activatedAt,
+			validatedAt: settings.validatedAt,
+		};
+	}
+	return toLicenseStatus(settings);
 }
 
 export async function getLicenseEntitlements(env: CloudflareEnv): Promise<LicenseEntitlements> {
