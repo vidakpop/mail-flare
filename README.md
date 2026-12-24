@@ -1,9 +1,3 @@
-# mail-flare
-
-Self-hosted email server for our startup, powered by [Mailflare](https://github.com/coworkinc/mailflare) (AGPL-3.0) deployed on Cloudflare.
-
----
-
 <img src="public/icon-192.png" alt="Mailflare" width="96" />
 
 
