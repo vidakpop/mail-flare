@@ -2,14 +2,17 @@ name: Fork sync (upstream + unlock patch)
 
 # vidakpop/mail-flare fork automation:
 #   - daily: check coworkinc/mailflare for new commits
-#   - merge them (the community-unlock patch survives merges)
-#   - re-apply the patch if it was lost
+#   - replace the tracked tree with upstream (this fork has no shared history,
+#     so merges are impossible; tree replacement is how Mailflare's own updater
+#     works too)
+#   - keep the fork's own files: mailflare.config.json, this workflow, the
+#     helper scripts, and the community unlock patch (re-applied automatically)
 #   - build; a broken upstream build never reaches production
 #   - deploy to Cloudflare when the deploy secrets are configured
-#   - open/update a "fork sync" issue and email the owner on failure
+#   - open/update a "fork-sync" issue and email the owner on failure
 #
 # Do NOT use Mailflare's built-in Admin → Updates page: its deploy-update.yml
-# replaces the whole tree with upstream and would wipe the unlock patch.
+# replaces the tree WITHOUT re-applying the unlock patch.
 
 on:
   schedule:
@@ -50,35 +53,54 @@ jobs:
       - name: Check for new upstream commits
         id: check
         run: |
-          if git merge-base --is-ancestor "upstream/${UPSTREAM_BRANCH}" HEAD && [ "${{ inputs.force_full }}" != "true" ]; then
-            echo "Already up to date with ${UPSTREAM_REPO}."
+          upstream_sha="$(git rev-parse "upstream/${UPSTREAM_BRANCH}")"
+          applied_sha="$(cat .upstream-sha 2>/dev/null || echo "")"
+          echo "upstream: ${upstream_sha} | applied: ${applied_sha:-none}"
+          if [ "${upstream_sha}" = "${applied_sha}" ] && [ "${{ inputs.force_full }}" != "true" ]; then
+            echo "Already up to date."
             echo "new=0" >> "$GITHUB_OUTPUT"
           else
-            echo "New upstream commits found (or full run requested)."
             echo "new=1" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Merge upstream
+      - name: Update from upstream (keep fork files, re-apply patch)
         if: steps.check.outputs.new == '1'
         run: |
+          set -euo pipefail
           git config user.name "fork-sync"
           git config user.email "fork-sync@users.noreply.github.com"
-          # Keep the installation's own mailflare.config.json across the merge:
-          # it selects which plugins are built, upstream's copy is only a template.
-          git show HEAD:mailflare.config.json > "${RUNNER_TEMP}/mailflare.config.json"
-          git merge "upstream/${UPSTREAM_BRANCH}" --no-edit
+          upstream_sha="$(git rev-parse "upstream/${UPSTREAM_BRANCH}")"
+
+          # Save the fork's own files that the tree replacement must not lose.
+          cp mailflare.config.json "${RUNNER_TEMP}/mailflare.config.json"
+          git show "HEAD:.github/workflows/fork-sync.yml" > "${RUNNER_TEMP}/fork-sync.yml"
+          git show "HEAD:scripts/reapply-unlock-patch.mjs" > "${RUNNER_TEMP}/reapply-unlock-patch.mjs"
+          git show "HEAD:scripts/inject-d1-id.mjs" > "${RUNNER_TEMP}/inject-d1-id.mjs"
+
+          # Replace the tracked tree with upstream.
+          git read-tree --reset -u "upstream/${UPSTREAM_BRANCH}"
+
+          # Restore the fork's files.
           cp "${RUNNER_TEMP}/mailflare.config.json" mailflare.config.json
-          git add mailflare.config.json
+          cp "${RUNNER_TEMP}/fork-sync.yml" .github/workflows/fork-sync.yml"
+          mkdir -p scripts
+          cp "${RUNNER_TEMP}/reapply-unlock-patch.mjs" scripts/reapply-unlock-patch.mjs
+          cp "${RUNNER_TEMP}/inject-d1-id.mjs" scripts/inject-d1-id.mjs
+          echo "${upstream_sha}" > .upstream-sha
 
-      - name: Re-apply unlock patch
-        if: steps.check.outputs.new == '1'
-        run: node scripts/reapply-unlock-patch.mjs
+          # Re-apply the community unlock patch. Exits 1 with a clear message
+          # if upstream refactored the anchor — the run then fails and alerts.
+          node scripts/reapply-unlock-patch.mjs
 
-      - name: Commit patch if it changed
-        if: steps.check.outputs.new == '1'
-        run: |
-          git add src/lib/licenses/service.ts
-          git diff --cached --quiet || git commit -m "Re-apply community unlock patch after upstream merge"
+          git add mailflare.config.json .github/workflows/fork-sync.yml \
+            scripts/reapply-unlock-patch.mjs scripts/inject-d1-id.mjs \
+            .upstream-sha src/lib/licenses/service.ts
+          if git diff --cached --quiet; then
+            echo "Nothing to commit."
+          else
+            git commit -m "Update Mailflare from ${UPSTREAM_REPO}@${upstream_sha}" \
+              -m "Tree replaced with upstream; fork files preserved and community unlock patch re-applied."
+          fi
 
       - name: Set up Node 24
         if: steps.check.outputs.new == '1'
@@ -101,7 +123,7 @@ jobs:
           D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ] || [ -z "$D1_DATABASE_ID" ]; then
-            echo "::warning::Deploy secrets missing (CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, D1_DATABASE_ID). Update merged and built, deploy skipped. Add the secrets for hands-off updates, or run 'npm run deploy' locally."
+            echo "::warning::Deploy secrets missing (CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, D1_DATABASE_ID). Update built, deploy skipped. Add the secrets for hands-off updates, or run 'npm run deploy' locally."
             exit 0
           fi
           node scripts/inject-d1-id.mjs
@@ -117,6 +139,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          gh label create "fork-sync" --color d73a4a 2>/dev/null || true
           existing="$(gh issue list --label fork-sync --state open --json number --jq '.[0].number' 2>/dev/null || true)"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "Fork sync failed again. Latest run: ${run_url}"
@@ -124,5 +147,5 @@ jobs:
             gh issue create --title "Fork sync failed" --label fork-sync \
               --body "The automated upstream sync/build/deploy failed. See the run: ${run_url}
 
-          Likely causes: an upstream merge conflict around the community unlock patch (src/lib/licenses/service.ts), or a build/deploy problem. Resolve locally, push, and close this issue."
+          Likely causes: the unlock patch anchor moved in upstream (src/lib/licenses/service.ts), a build failure, or a deploy problem. Resolve locally, push, and close this issue."
           fi
