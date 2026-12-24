@@ -14,7 +14,12 @@ name: Fork sync (upstream + unlock patch)
 on:
   schedule:
     - cron: "0 3 * * *"
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      force_full:
+        description: "Run build + deploy even when already up to date (pipeline test)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -45,11 +50,11 @@ jobs:
       - name: Check for new upstream commits
         id: check
         run: |
-          if git merge-base --is-ancestor "upstream/${UPSTREAM_BRANCH}" HEAD; then
+          if git merge-base --is-ancestor "upstream/${UPSTREAM_BRANCH}" HEAD && [ "${{ inputs.force_full }}" != "true" ]; then
             echo "Already up to date with ${UPSTREAM_REPO}."
             echo "new=0" >> "$GITHUB_OUTPUT"
           else
-            echo "New upstream commits found."
+            echo "New upstream commits found (or full run requested)."
             echo "new=1" >> "$GITHUB_OUTPUT"
           fi
 
@@ -75,9 +80,16 @@ jobs:
           git add src/lib/licenses/service.ts
           git diff --cached --quiet || git commit -m "Re-apply community unlock patch after upstream merge"
 
+      - name: Set up Node 24
+        if: steps.check.outputs.new == '1'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
       - name: Build
         if: steps.check.outputs.new == '1'
         run: |
+          node --version
           npm ci
           npm run build
 
