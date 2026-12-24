@@ -82,7 +82,7 @@ jobs:
 
           # Restore the fork's files.
           cp "${RUNNER_TEMP}/mailflare.config.json" mailflare.config.json
-          cp "${RUNNER_TEMP}/fork-sync.yml" .github/workflows/fork-sync.yml"
+          cp "${RUNNER_TEMP}/fork-sync.yml" .github/workflows/fork-sync.yml
           mkdir -p scripts
           cp "${RUNNER_TEMP}/reapply-unlock-patch.mjs" scripts/reapply-unlock-patch.mjs
           cp "${RUNNER_TEMP}/inject-d1-id.mjs" scripts/inject-d1-id.mjs
@@ -139,12 +139,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          gh label create "fork-sync" --color d73a4a 2>/dev/null || true
-          existing="$(gh issue list --label fork-sync --state open --json number --jq '.[0].number' 2>/dev/null || true)"
+          existing="$(gh issue list --state open --json number,title --jq '.[] | select(.title=="Fork sync failed") | .number' 2>/dev/null | head -1 || true)"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "Fork sync failed again. Latest run: ${run_url}"
           else
-            gh issue create --title "Fork sync failed" --label fork-sync \
+            gh issue create --title "Fork sync failed" \
               --body "The automated upstream sync/build/deploy failed. See the run: ${run_url}
 
           Likely causes: the unlock patch anchor moved in upstream (src/lib/licenses/service.ts), a build failure, or a deploy problem. Resolve locally, push, and close this issue."
